@@ -8,7 +8,8 @@ from decimal import Decimal
 
 MAX_VALUE = Decimal("1000000000000")
 MAX_LENGTH = 100
-_NUMBER = re.compile(r"\d+(?:\.\d+)?|\.\d+")
+_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?|\.[0-9]+")
+_FULLWIDTH = str.maketrans("０１２３４５６７８９．＊", "0123456789.*")
 _OPERATORS = re.compile(r"[+*]")
 
 FORMAT_HINT = "格式錯誤，請輸入數字或算式（例如 42+48+52 或 42*2+48）"
@@ -16,7 +17,7 @@ FORMAT_HINT = "格式錯誤，請輸入數字或算式（例如 42+48+52 或 42*
 
 def eval_amount(text) -> Decimal:
     """把「42+48+52」這類算式算成 Decimal；格式不對時丟出 ValueError。"""
-    s = str(text if text is not None else "").strip()
+    s = str(text if text is not None else "").strip().translate(_FULLWIDTH)
     s = s.replace("＋", "+").replace("×", "*").replace("x", "*").replace("X", "*")
     s = re.sub(r"\s*([+*])\s*", r"\1", s)  # 運算符號前後的空白可以忽略
     if not s or len(s) > MAX_LENGTH or re.search(r"\s", s):  # 數字中間夾空白（如 "4 2"）視為錯誤

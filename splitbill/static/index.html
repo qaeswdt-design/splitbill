@@ -150,7 +150,8 @@ const money = (s) => Number(s).toLocaleString("en-US", { maximumFractionDigits: 
 
 // 金額算式（只顯示用，實際計算以伺服器為準）：支援 + 與 *（也可用 x、×），例如 42+48+52、42*2+48
 function evalExpr(text) {
-  let s = String(text).trim().replace(/＋/g, "+").replace(/[×xX]/g, "*");
+  let s = String(text).trim().replace(/[０-９．＊]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/＋/g, "+").replace(/[×xX]/g, "*");
   s = s.replace(/\s*([+*])\s*/g, "$1");
   if (!s || s.length > 100 || /\s/.test(s)) return null;
   let total = 0;

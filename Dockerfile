@@ -16,4 +16,3 @@ EXPOSE 8000
 
 # 容器啟動時執行的指令
 CMD ["python", "main.py", "web"]
-用

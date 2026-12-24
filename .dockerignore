@@ -5,3 +5,5 @@ __pycache__/
 *.bat
 *.txt
 *.md
+android/
+.github/

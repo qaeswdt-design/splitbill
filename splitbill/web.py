@@ -98,6 +98,8 @@ def _build_expense(ledger: Ledger, body: dict) -> Tuple[str, Decimal, str, Dict[
 
     method = body.get("method", "equal")
     values = body.get("values") or {}
+    if not isinstance(values, dict):
+        raise ValueError("分攤數值格式錯誤")
     if method == "equal":
         shares = splitter.split_equal(amount, participants)
     elif method == "ratio":
@@ -200,6 +202,10 @@ ROUTES: Dict[str, Tuple[Callable[[Ledger, dict], dict], bool]] = {
 
 class LedgerServer(ThreadingHTTPServer):
     daemon_threads = True
+    # Windows 的 SO_REUSEADDR 會讓「第二個」網頁版也能綁同一個埠，兩個程式各拿一份
+    # 記憶體裡的帳本輪流存檔，就會出現新紀錄被舊數值蓋掉。Windows 上關掉它，
+    # 重複開啟時會直接報錯，而不是默默同時跑兩個。
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, address, ledger: Ledger, token: str, save_path: str):
         super().__init__(address, Handler)
@@ -249,14 +255,27 @@ class Handler(BaseHTTPRequestHandler):
         srv = self.server
         try:
             with srv.lock:
-                result = func(srv.ledger, body)
                 if mutates:
-                    storage.save(srv.ledger, srv.save_path)
+                    # 鎖住檔案、讀最新資料、修改、存檔，一次做完。
+                    # 不再拿記憶體裡可能過時的那份去覆蓋檔案。
+                    with storage.transaction(srv.save_path, cached=srv.ledger) as ledger:
+                        result = func(ledger, body)
+                    srv.ledger = ledger
+                else:
+                    if storage.changed_on_disk(srv.ledger, srv.save_path):
+                        srv.ledger = storage.load(srv.save_path)
+                    result = func(srv.ledger, body)
         except ValueError as e:
             self._send_json(400, {"error": str(e)})
             return
+        except storage.StorageError as e:
+            self._send_json(500, {"error": f"帳本檔讀不出來：{e}"})
+            return
         except OSError:
             self._send_json(500, {"error": "存檔失敗，請檢查資料夾權限"})
+            return
+        except (TypeError, AttributeError, KeyError, ArithmeticError):
+            self._send_json(400, {"error": "請求格式錯誤"})
             return
         self._send_json(200, result)
 
@@ -301,10 +320,29 @@ def lan_ip() -> str:
         s.close()
 
 
-def run(port: int = 8000, save_path: str = storage.DEFAULT_PATH) -> None:
+def make_server(
+    port: int = 8000,
+    save_path: str = storage.DEFAULT_PATH,
+    host: str = "0.0.0.0",
+    token: str = "",
+) -> LedgerServer:
+    """建立伺服器但不啟動（Android 版也用這個，綁 127.0.0.1、只給 App 自己用）。"""
     ledger = storage.load(save_path)
-    token = secrets.token_urlsafe(6)
-    server = LedgerServer(("0.0.0.0", port), ledger, token, save_path)
+    return LedgerServer((host, port), ledger, token or secrets.token_urlsafe(6), save_path)
+
+
+def run(port: int = 8000, save_path: str = storage.DEFAULT_PATH) -> None:
+    try:
+        server = make_server(port, save_path)
+    except storage.StorageError as e:
+        print(f"無法啟動：{e}")
+        print("請把 data 資料夾裡的 ledger.json / ledger.json.bak 備份起來再處理。")
+        return
+    except OSError as e:
+        print(f"無法啟動：{port} 埠已被使用（{e}）。")
+        print("可能已經開著另一個網頁版視窗，請先關掉它，或換一個埠：python main.py web 9000")
+        return
+    token = server.token
     port = server.server_address[1]
 
     print("網頁版已啟動。讓手機連上跟這台電腦「同一個 WiFi」，用瀏覽器開啟：", flush=True)
@@ -316,7 +354,7 @@ def run(port: int = 8000, save_path: str = storage.DEFAULT_PATH) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        with server.lock:
-            storage.save(server.ledger, save_path)
+        # 每次修改都已經即時存檔，這裡不再把記憶體中的帳本寫回去，
+        # 免得關閉時用舊資料蓋掉別的視窗剛存的新資料。
         server.server_close()
-        print("\n已停止並存檔。")
+        print("\n已停止（資料在每次修改時都已存檔）。")

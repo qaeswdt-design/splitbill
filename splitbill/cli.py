@@ -40,6 +40,17 @@ def prompt_decimal(msg: str) -> Decimal:
         return value
 
 
+def _save(ledger: Ledger) -> bool:
+    """存檔；如果帳本剛被別的視窗（例如網頁版）改過，就不覆蓋，提醒使用者重做。"""
+    try:
+        storage.save(ledger)
+        return True
+    except storage.ConflictError:
+        print("⚠ 帳本剛剛在別的視窗（例如網頁版）被更新過，為了不蓋掉那邊的新資料，這次的修改沒有存檔。")
+        print("  已重新載入最新資料，請再操作一次。")
+        return False
+
+
 def confirm_yes_no(msg: str) -> bool:
     return input(msg).strip().lower() in ("y", "yes")
 
@@ -108,7 +119,7 @@ def action_add_person(ledger: Ledger) -> None:
         print(f"錯誤：{e}")
         return
     print(f"已新增「{name}」，代號為 {code}（之後可直接輸入代號取代全名）")
-    storage.save(ledger)
+    _save(ledger)
 
 
 def action_add_expense(ledger: Ledger) -> None:
@@ -167,7 +178,7 @@ def action_add_expense(ledger: Ledger) -> None:
 
     expense = ledger.add_expense_fixed(payer, amount, shares, description)
     print(f"已新增消費「{expense.description}」")
-    storage.save(ledger)
+    _save(ledger)
 
 
 def action_show_balances(ledger: Ledger) -> None:
@@ -237,7 +248,7 @@ def action_record_payment(ledger: Ledger) -> None:
         return
 
     print(f"已記錄轉帳 [{payment.id}]，尚待「{payee}」確認收款（選單 6）")
-    storage.save(ledger)
+    _save(ledger)
 
 
 def action_confirm_payment(ledger: Ledger) -> None:
@@ -273,7 +284,7 @@ def action_confirm_payment(ledger: Ledger) -> None:
     else:
         print("已取消")
         return
-    storage.save(ledger)
+    _save(ledger)
 
 
 def payment_status(p) -> str:
@@ -317,7 +328,7 @@ def action_remove_person(ledger: Ledger) -> None:
         print(f"錯誤：{e}")
         return
     print(f"已刪除「{name}」")
-    storage.save(ledger)
+    _save(ledger)
 
 
 def action_delete_expense(ledger: Ledger) -> None:
@@ -340,7 +351,7 @@ def action_delete_expense(ledger: Ledger) -> None:
 
     ledger.delete_expense(expense_id)
     print(f"已刪除消費「{expense.description}」（{expense.amount}），餘額已自動重新計算")
-    storage.save(ledger)
+    _save(ledger)
 
 
 def action_delete_payment(ledger: Ledger) -> None:
@@ -364,7 +375,7 @@ def action_delete_payment(ledger: Ledger) -> None:
 
     ledger.delete_payment(payment_id)
     print(f"已刪除轉帳 {payment.payer} -> {payment.payee}：{payment.amount}{note}")
-    storage.save(ledger)
+    _save(ledger)
 
 
 def action_save_group(ledger: Ledger) -> None:
@@ -393,7 +404,7 @@ def action_save_group(ledger: Ledger) -> None:
         print(f"錯誤：{e}")
         return
     print(f"已儲存群組「{group_name}」，之後輸入參與者時可打 @{group_name} 套用")
-    storage.save(ledger)
+    _save(ledger)
 
 
 def action_delete_group(ledger: Ledger) -> None:
@@ -412,7 +423,7 @@ def action_delete_group(ledger: Ledger) -> None:
 
     ledger.delete_group(group_name)
     print(f"已刪除群組「{group_name}」")
-    storage.save(ledger)
+    _save(ledger)
 
 
 ACTIONS = {
@@ -432,19 +443,40 @@ ACTIONS = {
 
 
 def run() -> None:
-    ledger = storage.load()
+    try:
+        ledger = storage.load()
+    except storage.StorageError as e:
+        print(f"無法讀取帳本：{e}")
+        print("請把 data 資料夾裡的 ledger.json / ledger.json.bak 備份起來再處理。")
+        return
+    if getattr(ledger, "recovered_from_backup", False):
+        print("⚠ 帳本主檔損壞，已改用上一版備份（ledger.json.bak）。")
     print("已載入既有記帳資料。" if ledger.people or ledger.expenses else "歡迎使用，目前尚無資料。")
 
     while True:
         print(MENU)
-        choice = input("請選擇功能：").strip()
-        if choice == "0":
-            storage.save(ledger)
-            print("資料已儲存，再見！")
+        try:
+            choice = input("請選擇功能：").strip()
+        except EOFError:
+            print("\n資料都已在每次修改時存檔，再見！")
             break
+        if choice == "0":
+            print("資料都已在每次修改時存檔，再見！")
+            break
+        # 每次操作前，如果網頁版或另一個視窗改過帳本，先讀最新的，避免拿舊資料覆蓋
+        try:
+            if storage.changed_on_disk(ledger):
+                ledger = storage.load()
+        except storage.StorageError as e:
+            print(f"無法讀取帳本：{e}")
+            continue
 
         action = ACTIONS.get(choice)
         if action is None:
             print("無效的選項，請重新輸入")
             continue
-        action(ledger)
+        try:
+            action(ledger)
+        except EOFError:
+            print("\n輸入結束，未完成的操作沒有存檔。")
+            break
