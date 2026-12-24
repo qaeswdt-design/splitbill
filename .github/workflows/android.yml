@@ -76,6 +76,21 @@ jobs:
           mkdir -p out
           cp android/app/build/outputs/apk/release/app-release.apk "out/splitbill-${VERSION_NAME}.apk"
           cd out && sha256sum *.apk | tee SHA256SUMS.txt
+      - name: 檢查 APK 內容（只應該有 splitbill 程式和 Python 本身）
+        run: |
+          unzip -l out/*.apk | awk '{print $4}' | grep -E '^(assets|lib)/' | sort | head -60
+          unzip -p out/*.apk assets/chaquopy/app.imy > /tmp/app.zip
+          echo "--- App 內的 Python 程式："
+          unzip -l /tmp/app.zip
+      - name: 病毒掃描（ClamAV，Ubuntu 官方套件）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --stdout
+          # 掃 APK 本身與解開後的每個檔案；發現病毒時 clamscan 回傳 1，整個建置會失敗
+          mkdir -p /tmp/apk && unzip -q out/*.apk -d /tmp/apk
+          clamscan -r --infected --scan-archive=yes out/ /tmp/apk /tmp/app.zip | tee out/CLAMAV.txt
       - uses: actions/upload-artifact@v4
         with:
           name: splitbill-apk
@@ -87,6 +102,6 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "$GITHUB_REF" != refs/tags/v* ]]; then TAG="v${VERSION_NAME}"; fi
-          gh release create "$TAG" out/*.apk out/SHA256SUMS.txt \
+          gh release create "$TAG" out/*.apk out/SHA256SUMS.txt out/CLAMAV.txt \
             --target "$GITHUB_SHA" --title "聚會拆帳 Android ${VERSION_NAME}" \
             --notes "手機版 APK。安裝前請先比對 SHA256SUMS.txt。"
