@@ -17,6 +17,10 @@ on:
         description: "同時發布到 GitHub Releases"
         type: boolean
         default: false
+      version:
+        description: "版本號（例如 0.1.0，留空就自動編號）"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -47,10 +51,15 @@ jobs:
         with:
           gradle-version: "8.11.1"
       - name: 設定版本號
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           echo "VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          elif [[ -n "$INPUT_VERSION" ]]; then
+            [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本號格式要像 0.1.0"; exit 1; }
+            echo "VERSION_NAME=$INPUT_VERSION" >> "$GITHUB_ENV"
           else
             echo "VERSION_NAME=0.1.${{ github.run_number }}" >> "$GITHUB_ENV"
           fi
