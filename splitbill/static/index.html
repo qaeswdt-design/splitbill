@@ -2,26 +2,28 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
 <title>聚會拆帳</title>
 <style>
+/* 預設深色（黑底），右上角「淺色」按鈕可以切換，選擇會記在這台裝置上 */
 :root {
+  color-scheme: dark;
+  --bg: #0f1115; --card: #1a1e25; --text: #e6e9ef; --muted: #98a0b0;
+  --line: #2a303b; --accent: #6b9bff; --accent-text: #0d1220;
+  --pos: #4cc98a; --neg: #ff7a6b; --warn-bg: #352e16;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
   --bg: #f5f6f8; --card: #ffffff; --text: #1d2330; --muted: #6b7385;
   --line: #e1e4ea; --accent: #2f6fed; --accent-text: #ffffff;
   --pos: #12804a; --neg: #c0392b; --warn-bg: #fff4d6;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #14171d; --card: #1e232c; --text: #e8ebf2; --muted: #99a1b3;
-    --line: #2f3643; --accent: #6b9bff; --accent-text: #0d1220;
-    --pos: #4cc98a; --neg: #ff7a6b; --warn-bg: #3b3318;
-  }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text);
   font: 16px/1.5 system-ui, -apple-system, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
 header { display: flex; justify-content: space-between; align-items: center;
-  padding: 12px 16px; max-width: 560px; margin: 0 auto; }
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px; max-width: 560px; margin: 0 auto; }
 header h1 { font-size: 20px; margin: 0; }
 nav { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
 nav .tabs { display: flex; max-width: 560px; margin: 0 auto; }
@@ -65,7 +67,7 @@ button.btn.small { min-height: 36px; padding: 4px 10px; font-size: 14px; }
 </style>
 </head>
 <body>
-<header><h1>聚會拆帳</h1><button class="btn ghost small" id="reload">重新整理</button></header>
+<header><h1>聚會拆帳</h1><span class="btns"><button class="btn ghost small" id="theme">淺色</button><button class="btn ghost small" id="reload">重新整理</button></span></header>
 <nav><div class="tabs" id="tabs"></div></nav>
 <main>
   <section class="tab on" id="tab-overview"></section>
@@ -418,6 +420,21 @@ function renderHistory() {
 }
 
 $("#reload").addEventListener("click", () => refresh(true));
+
+// 深色 / 淺色切換（記在 localStorage；無痕模式存不了就只在這次有效）
+function applyTheme(t) {
+  if (t === "light") document.documentElement.dataset.theme = "light";
+  else delete document.documentElement.dataset.theme;
+  $("#theme").textContent = t === "light" ? "深色" : "淺色";
+}
+let THEME = "dark";
+try { THEME = localStorage.getItem("sbtheme") || "dark"; } catch (e) { /* 忽略 */ }
+applyTheme(THEME);
+$("#theme").addEventListener("click", () => {
+  THEME = THEME === "light" ? "dark" : "light";
+  applyTheme(THEME);
+  try { localStorage.setItem("sbtheme", THEME); } catch (e) { /* 忽略 */ }
+});
 showTab("overview");
 refresh(true);
 </script>

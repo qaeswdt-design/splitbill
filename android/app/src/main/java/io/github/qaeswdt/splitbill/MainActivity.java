@@ -1,16 +1,21 @@
 package io.github.qaeswdt.splitbill;
 
 import android.app.Activity;
+import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Html;
+import android.view.View;
+import android.view.WindowInsets;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
@@ -21,6 +26,7 @@ import com.chaquo.python.android.AndroidPlatform;
  * 記帳邏輯、介面都跟電腦版共用同一份程式碼（splitbill 套件 + static/index.html）。
  */
 public class MainActivity extends Activity {
+    private static final int BG = 0xFF0F1115;  // 跟網頁深色背景同色
     private WebView web;
 
     @Override
@@ -42,7 +48,37 @@ public class MainActivity extends Activity {
                 return !"127.0.0.1".equals(u.getHost());
             }
         });
-        setContentView(web);
+        web.setBackgroundColor(BG);
+
+        // 讓畫面避開上方狀態列、下方導覽列和鍵盤：外面包一層，依系統列的高度留白。
+        // Android 15 起 App 一律畫到螢幕邊緣，不處理的話最上面一排會被狀態列蓋住。
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(BG);
+        root.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets b = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                                | WindowInsets.Type.ime());
+                v.setPadding(b.left, b.top, b.right, b.bottom);
+            } else {
+                v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        } else {
+            root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        }
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(BG);
+        }
+        setContentView(root);
+        root.requestApplyInsets();
         web.loadDataWithBaseURL(null, page("啟動中…（第一次開啟需要幾秒鐘）"), "text/html", "utf-8", null);
 
         final Handler main = new Handler(Looper.getMainLooper());
@@ -72,7 +108,8 @@ public class MainActivity extends Activity {
     }
 
     private static String page(String msg) {
-        return "<html><body style='font-family:sans-serif;padding:24px;color:#333'><p>" + msg + "</p></body></html>";
+        return "<html><body style='font-family:sans-serif;padding:24px;background:#0f1115;color:#e6e9ef'><p>"
+                + msg + "</p></body></html>";
     }
 
     @Override

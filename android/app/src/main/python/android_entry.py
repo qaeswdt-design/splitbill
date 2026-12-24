@@ -9,6 +9,7 @@ import threading
 
 from splitbill import storage, web
 
+PREFERRED_PORT = 38765
 _server = None
 _url = None
 _lock = threading.Lock()
@@ -21,7 +22,11 @@ def start(files_dir: str) -> str:
         if _server is None:
             path = os.path.join(files_dir, "data", "ledger.json")
             try:
-                server = web.make_server(0, path, host="127.0.0.1")
+                try:
+                    # 固定埠：網址不變，網頁記住的設定（例如深色/淺色）才會保留
+                    server = web.make_server(PREFERRED_PORT, path, host="127.0.0.1")
+                except OSError:
+                    server = web.make_server(0, path, host="127.0.0.1")
             except storage.StorageError as e:
                 raise RuntimeError(f"帳本檔讀不出來：{e}") from e
             threading.Thread(target=server.serve_forever, daemon=True).start()
