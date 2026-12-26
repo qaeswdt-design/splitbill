@@ -2,15 +2,36 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from . import splitter
 from .models import Expense, Payment
 from .settlement import Transfer, suggest_transfers
 
 
+MAX_NAME_LEN = 30
+RESERVED_NAMES = {"all", "全部"}
+
+
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _next_no(saved, ids: Iterable[str]) -> int:
+    """下一個編號：取「存檔記錄的下一號」與「現有最大編號 + 1」較大者。
+
+    舊版或外部匯入的檔案可能沒有 next_* 欄位；只用筆數 + 1 的話，刪過資料後
+    會配出跟現有紀錄重複的編號，之後刪除、確認轉帳就會動到錯的那一筆。
+    """
+    biggest = 0
+    for i in ids:
+        if str(i).isdigit():
+            biggest = max(biggest, int(i))
+    try:
+        saved = int(saved)
+    except (TypeError, ValueError):
+        saved = 0
+    return max(saved, biggest + 1, 1)
 
 
 class Ledger:
@@ -23,14 +44,23 @@ class Ledger:
         self.payments: List[Payment] = []
         self._next_payment_no: int = 1  # 轉帳紀錄編號（1, 2, 3…）
         self.groups: Dict[str, List[str]] = {}  # 常用群組名稱 -> 成員全名清單
+        self.revision: int = 0  # 存檔版本號，用來偵測「別的視窗已經存了更新的資料」
 
     # ---------- 朋友名單 ----------
 
     def add_person(self, name: str) -> str:
         """新增朋友，回傳自動配發的代號（數字字串），供後續輸入時取代全名使用。"""
-        name = name.strip()
+        name = str(name).strip()
         if not name:
             raise ValueError("姓名不可為空")
+        if len(name) > MAX_NAME_LEN:
+            raise ValueError(f"姓名最多 {MAX_NAME_LEN} 個字")
+        if name.isdigit():
+            raise ValueError("姓名不能只有數字（數字是朋友代號，會跟代號混淆）")
+        if any(c in name for c in ",，") or name.startswith("@") or name.lower() in RESERVED_NAMES:
+            raise ValueError("姓名不能含逗號、不能以 @ 開頭，也不能叫 all / 全部（這些是輸入時的特殊符號）")
+        if any(not c.isprintable() for c in name):
+            raise ValueError("姓名不能含換行或控制字元")
         if name in self.people:
             raise ValueError(f"「{name}」已存在")
         code = str(self._next_code)
@@ -64,11 +94,13 @@ class Ledger:
 
     def resolve_person(self, token: str) -> str:
         """把使用者輸入的代號或全名，解析成朋友的全名。"""
-        token = token.strip()
-        if token in self.person_codes:
-            return self.person_codes[token]
+        token = str(token).strip()
+        # 先比對全名再比對代號：網頁版送的是全名，舊資料裡若有人名剛好是數字，
+        # 才不會被當成別人的代號而記到錯的人身上。
         if token in self.people:
             return token
+        if token in self.person_codes:
+            return self.person_codes[token]
         raise ValueError(f"找不到朋友「{token}」（可輸入代號或全名）")
 
     # ---------- 常用群組 ----------
@@ -152,6 +184,8 @@ class Ledger:
 
     def record_payment(self, payer: str, payee: str, amount: Decimal, note: str = "") -> Payment:
         self._validate_names([payer, payee])
+        if payer == payee:
+            raise ValueError("轉出方和收款方不能是同一個人")
         if amount <= 0:
             raise ValueError("轉帳金額必須大於 0")
         payment = Payment(
@@ -217,8 +251,8 @@ class Ledger:
 
         return balances
 
-    def suggest_settlement(self) -> List[Transfer]:
-        return suggest_transfers(self.calc_net_balances())
+    def suggest_settlement(self, mode: str = "direct") -> List[Transfer]:
+        return suggest_transfers(self.calc_net_balances(), mode)
 
     def pending_payments(self) -> List[Payment]:
         return [p for p in self.payments if not p.confirmed and not p.rejected]
@@ -251,20 +285,25 @@ class Ledger:
         codes = data.get("person_codes")
         if codes:
             ledger.person_codes = dict(codes)
-            ledger._next_code = data.get("next_code", max((int(c) for c in codes), default=0) + 1)
+            ledger._next_code = _next_no(data.get("next_code"), codes.keys())
         else:
             # 相容舊版無代號資訊的存檔：依現有順序自動配發代號
             ledger.person_codes = {str(i + 1): name for i, name in enumerate(ledger.people)}
             ledger._next_code = len(ledger.people) + 1
 
         ledger.expenses = [Expense.from_dict(e) for e in data.get("expenses", [])]
-        ledger._next_expense_no = data.get("next_expense_no", len(ledger.expenses) + 1)
+        ledger._next_expense_no = _next_no(
+            data.get("next_expense_no"), (e.id for e in ledger.expenses)
+        )
 
         ledger.payments = [Payment.from_dict(p) for p in data.get("payments", [])]
-        ledger._next_payment_no = data.get("next_payment_no", len(ledger.payments) + 1)
+        ledger._next_payment_no = _next_no(
+            data.get("next_payment_no"), (p.id for p in ledger.payments)
+        )
 
         ledger.groups = {
             name: list(members) for name, members in data.get("groups", {}).items()
         }
+        ledger.revision = int(data.get("revision", 0))
 
         return ledger

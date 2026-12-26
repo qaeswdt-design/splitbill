@@ -5,6 +5,16 @@ from decimal import Decimal
 from typing import Dict, List
 
 
+def _amount(value) -> Decimal:
+    """讀檔用：金額必須是有限的數字（擋掉 NaN、Infinity、亂碼）。"""
+    if not isinstance(value, (str, int)):
+        raise ValueError(f"金額格式錯誤：{value!r}")
+    d = Decimal(str(value))
+    if not d.is_finite():
+        raise ValueError(f"金額格式錯誤：{value!r}")
+    return d
+
+
 @dataclass
 class Expense:
     """一筆聚會消費，以及每個參與者應分攤的金額。"""
@@ -31,12 +41,12 @@ class Expense:
     @staticmethod
     def from_dict(data: dict) -> "Expense":
         return Expense(
-            id=data["id"],
+            id=str(data["id"]),
             description=data["description"],
             payer=data["payer"],
-            amount=Decimal(data["amount"]),
+            amount=_amount(data["amount"]),
             participants=list(data["participants"]),
-            shares={k: Decimal(v) for k, v in data["shares"].items()},
+            shares={str(k): _amount(v) for k, v in data["shares"].items()},
             timestamp=data["timestamp"],
         )
 
@@ -71,10 +81,10 @@ class Payment:
     @staticmethod
     def from_dict(data: dict) -> "Payment":
         return Payment(
-            id=data["id"],
+            id=str(data["id"]),
             payer=data["payer"],
             payee=data["payee"],
-            amount=Decimal(data["amount"]),
+            amount=_amount(data["amount"]),
             timestamp=data["timestamp"],
             confirmed=data.get("confirmed", False),
             confirmed_at=data.get("confirmed_at", ""),

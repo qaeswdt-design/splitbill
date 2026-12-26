@@ -2,26 +2,28 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
 <title>聚會拆帳</title>
 <style>
+/* 預設深色（黑底），右上角「淺色」按鈕可以切換，選擇會記在這台裝置上 */
 :root {
+  color-scheme: dark;
+  --bg: #0f1115; --card: #1a1e25; --text: #e6e9ef; --muted: #98a0b0;
+  --line: #2a303b; --accent: #6b9bff; --accent-text: #0d1220;
+  --pos: #4cc98a; --neg: #ff7a6b; --warn-bg: #352e16;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
   --bg: #f5f6f8; --card: #ffffff; --text: #1d2330; --muted: #6b7385;
   --line: #e1e4ea; --accent: #2f6fed; --accent-text: #ffffff;
   --pos: #12804a; --neg: #c0392b; --warn-bg: #fff4d6;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #14171d; --card: #1e232c; --text: #e8ebf2; --muted: #99a1b3;
-    --line: #2f3643; --accent: #6b9bff; --accent-text: #0d1220;
-    --pos: #4cc98a; --neg: #ff7a6b; --warn-bg: #3b3318;
-  }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text);
   font: 16px/1.5 system-ui, -apple-system, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
 header { display: flex; justify-content: space-between; align-items: center;
-  padding: 12px 16px; max-width: 560px; margin: 0 auto; }
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px; max-width: 560px; margin: 0 auto; }
 header h1 { font-size: 20px; margin: 0; }
 nav { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
 nav .tabs { display: flex; max-width: 560px; margin: 0 auto; }
@@ -62,10 +64,15 @@ button.btn.small { min-height: 36px; padding: 4px 10px; font-size: 14px; }
 #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: 90%;
   padding: 10px 16px; border-radius: 10px; background: #222; color: #fff; display: none; z-index: 20; }
 #toast.err { background: #b3261e; }
+.seg { display: flex; gap: 6px; margin-bottom: 8px; }
+.seg button { flex: 1; }
+.seg button.on { background: var(--accent); color: var(--accent-text); }
+label.inline { display: flex; align-items: center; gap: 8px; min-height: 40px; color: var(--text); font-size: 15px; }
+label.inline input { width: 20px; height: 20px; }
 </style>
 </head>
 <body>
-<header><h1>聚會拆帳</h1><button class="btn ghost small" id="reload">重新整理</button></header>
+<header><h1>聚會拆帳</h1><span class="btns"><button class="btn ghost small" id="theme">淺色</button><button class="btn ghost small" id="reload">重新整理</button></span></header>
 <nav><div class="tabs" id="tabs"></div></nav>
 <main>
   <section class="tab on" id="tab-overview"></section>
@@ -144,13 +151,18 @@ TABS.forEach(([id, label]) => {
 // ---- 狀態與畫面 ----
 let S = null;
 let formSig = "";
+// 結清方式：direct = 每人只付自己欠的（預設），min = 轉帳次數最少
+let SETTLE = "direct";
+try { SETTLE = localStorage.getItem("sbsettle") === "min" ? "min" : "direct"; } catch (e) { /* 忽略 */ }
+const currentSuggestions = () => (SETTLE === "min" ? S.suggestions_min : S.suggestions) || [];
 
 const label = (p) => p.code + ":" + p.name;
 const money = (s) => Number(s).toLocaleString("en-US", { maximumFractionDigits: 2 });
 
 // 金額算式（只顯示用，實際計算以伺服器為準）：支援 + 與 *（也可用 x、×），例如 42+48+52、42*2+48
 function evalExpr(text) {
-  let s = String(text).trim().replace(/＋/g, "+").replace(/[×xX]/g, "*");
+  let s = String(text).trim().replace(/[０-９．＊]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/＋/g, "+").replace(/[×xX]/g, "*");
   s = s.replace(/\s*([+*])\s*/g, "$1");
   if (!s || s.length > 100 || /\s/.test(s)) return null;
   let total = 0;
@@ -209,10 +221,23 @@ function renderOverview() {
   });
   root.append(bal);
 
-  const sug = h("div", { class: "card" }, h("h2", {}, "最少轉帳次數的結清建議"));
+  const pick = (mode) => {
+    SETTLE = mode;
+    try { localStorage.setItem("sbsettle", mode); } catch (e) { /* 忽略 */ }
+    renderOverview();
+    buildPaymentForm();
+  };
+  const sug = h("div", { class: "card" }, h("h2", {}, "結清建議"),
+    h("div", { class: "seg" },
+      h("button", { class: "btn small ghost" + (SETTLE === "direct" ? " on" : ""), onclick: () => pick("direct") }, "每人只付自己欠的"),
+      h("button", { class: "btn small ghost" + (SETTLE === "min" ? " on" : ""), onclick: () => pick("min") }, "轉帳次數最少")),
+    h("p", { class: "muted" }, SETTLE === "direct"
+      ? "欠錢的人直接轉給該收錢的人，沒有人要先收再轉。"
+      : "筆數可能更少，但有人要先收錢再轉給別人。"));
+  const list = currentSuggestions();
   if (S.suggest_error) sug.append(h("p", { class: "neg" }, S.suggest_error));
-  else if (!S.suggestions.length) sug.append(h("p", { class: "muted" }, "目前不需要轉帳。"));
-  S.suggestions.forEach((t) => {
+  else if (!list.length) sug.append(h("p", { class: "muted" }, "目前不需要轉帳。"));
+  list.forEach((t) => {
     sug.append(h("div", { class: "row" },
       h("span", {}, t.from + " → " + t.to + "　" + money(t.amount)),
       h("button", { class: "btn small ghost", onclick: () => {
@@ -257,6 +282,14 @@ function buildExpenseForm() {
     h("option", { value: "equal" }, "平均分攤"),
     h("option", { value: "ratio" }, "依比例分攤"),
     h("option", { value: "fixed" }, "自訂每人金額"));
+  const service = h("input", { type: "checkbox" });
+  const serviceHint = h("small", { class: "hint" });
+  const updateService = () => {
+    const v = evalExpr(amount.value);
+    serviceHint.textContent = service.checked && v !== null ? "加上服務費共 " + money(Math.round(v * 1.1)) : "";
+  };
+  service.addEventListener("change", updateService);
+  amount.addEventListener("input", updateService);
   const vals = {};
   const valsBox = h("div", { class: "vals" });
   const checks = S.people.map((p) => h("input", { type: "checkbox", value: p.name, onchange: renderVals }));
@@ -287,7 +320,7 @@ function buildExpenseForm() {
   async function submit() {
     const participants = checks.filter((c) => c.checked).map((c) => c.value);
     const body = { payer: payer.value, description: desc.value, amount: amount.value,
-      method: method.value, participants,
+      method: method.value, participants, service_charge: service.checked,
       values: Object.fromEntries(participants.map((n) => [n, vals[n] || ""])) };
     try {
       const pv = await api("/api/expense/preview", body);
@@ -306,6 +339,8 @@ function buildExpenseForm() {
     h("label", { class: "f" }, "誰先付款", payer),
     h("label", { class: "f" }, "說明", desc),
     h("label", { class: "f" }, "總金額", amount, attachHint(amount)),
+    h("label", { class: "inline" }, service, "加 10% 服務費（自訂金額時照比例加上去）"),
+    serviceHint,
     h("label", { class: "f" }, "拆帳方式", method),
     h("div", { class: "f" }, h("span", { class: "muted" }, "參與分攤的人"), quick, chips),
     valsBox,
@@ -323,7 +358,7 @@ function buildPaymentForm() {
   const amount = h("input", { type: "text", inputmode: "decimal", placeholder: "轉帳金額" });
   // 選到的兩人剛好是「結清建議」中的一筆時，自動帶入建議金額；沒有對應就清空
   function fillSuggested() {
-    const t = S.suggestions.find((s) => s.from === payer.value && s.to === payee.value);
+    const t = currentSuggestions().find((s) => s.from === payer.value && s.to === payee.value);
     amount.value = t ? t.amount : "";
   }
   const payer = h("select", { onchange: fillSuggested }, opts());
@@ -413,10 +448,63 @@ function renderHistory() {
         act(() => api("/api/payment/delete", { id: p.id }), "已刪除轉帳");
       } }, "刪除")));
   });
-  root.append(ex, pay);
+  const fileInp = h("input", { type: "file", accept: ".json,application/json,text/plain", style: "display:none" });
+  fileInp.addEventListener("change", async () => {
+    const f = fileInp.files && fileInp.files[0];
+    fileInp.value = "";
+    if (!f) return;
+    let data;
+    try { data = JSON.parse(await f.text()); } catch (e) { toast("這個檔案不是帳本格式", true); return; }
+    const n = Array.isArray(data.expenses) ? data.expenses.length : "?";
+    if (!confirm("要用這個檔案（" + n + " 筆消費）取代目前的帳本嗎？\n目前有 " + S.expenses.length +
+      " 筆消費，取代前建議先按「匯出帳本」備份。")) return;
+    act(() => api("/api/import", { ledger: data }), "已匯入帳本");
+  });
+  const backup = h("div", { class: "card stack" }, h("h2", {}, "備份帳本"),
+    h("p", { class: "muted" }, "換手機或更新 App 前先匯出，裝好後再匯入。匯出的檔案有朋友的名字和金額，只傳給自己。"),
+    h("div", { class: "chips" },
+      h("button", { class: "btn small", onclick: exportLedger }, "匯出帳本"),
+      h("button", { class: "btn small ghost", onclick: () => fileInp.click() }, "匯入帳本")),
+    fileInp);
+  root.append(ex, pay, backup);
+}
+
+async function exportLedger() {
+  try {
+    const data = await api("/api/export", {});
+    const text = JSON.stringify(data, null, 2);
+    const d = new Date();
+    const pad = (x) => String(x).padStart(2, "0");
+    const name = "splitbill-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" +
+      pad(d.getHours()) + pad(d.getMinutes()) + ".json";
+    if (window.SplitbillAndroid) {  // Android App：存到手機的「下載」資料夾
+      toast(window.SplitbillAndroid.saveFile(name, text));
+      return;
+    }
+    const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "application/json" })), download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    toast("已下載 " + name);
+  } catch (e) { toast(e.message, true); }
 }
 
 $("#reload").addEventListener("click", () => refresh(true));
+
+// 深色 / 淺色切換（記在 localStorage；無痕模式存不了就只在這次有效）
+function applyTheme(t) {
+  if (t === "light") document.documentElement.dataset.theme = "light";
+  else delete document.documentElement.dataset.theme;
+  $("#theme").textContent = t === "light" ? "深色" : "淺色";
+}
+let THEME = "dark";
+try { THEME = localStorage.getItem("sbtheme") || "dark"; } catch (e) { /* 忽略 */ }
+applyTheme(THEME);
+$("#theme").addEventListener("click", () => {
+  THEME = THEME === "light" ? "dark" : "light";
+  applyTheme(THEME);
+  try { localStorage.setItem("sbtheme", THEME); } catch (e) { /* 忽略 */ }
+});
 showTab("overview");
 refresh(true);
 </script>

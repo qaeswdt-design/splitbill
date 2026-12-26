@@ -1,0 +1,116 @@
+# 自動測試 + 打包 Android APK
+#
+# - 每次推送 / PR：跑 Python 測試，再打包 APK，放在這次執行的「Artifacts」可下載。
+# - 推送 v 開頭的標籤（例如 v0.2.0）或手動執行並勾選 release：另外發布到 GitHub Releases。
+#
+# 用到的 Actions 都是官方來源：actions/*（GitHub 官方）、gradle/actions（Gradle 官方）。
+name: Android APK
+
+on:
+  push:
+    branches: [main, "fix/**", "android/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "同時發布到 GitHub Releases"
+        type: boolean
+        default: false
+      version:
+        description: "版本號（例如 0.1.0，留空就自動編號）"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 單元測試 + 破壞測試
+        run: python -m unittest discover -s tests -v
+
+  apk:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: 設定版本號
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          echo "VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          elif [[ -n "$INPUT_VERSION" ]]; then
+            [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本號格式要像 0.1.0"; exit 1; }
+            echo "VERSION_NAME=$INPUT_VERSION" >> "$GITHUB_ENV"
+          else
+            echo "VERSION_NAME=0.1.${{ github.run_number }}" >> "$GITHUB_ENV"
+          fi
+      - name: 還原簽章金鑰（有設定 Secrets 才會用）
+        env:
+          KEYSTORE_B64: ${{ secrets.SPLITBILL_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/splitbill.jks"
+            echo "SPLITBILL_KEYSTORE=$RUNNER_TEMP/splitbill.jks" >> "$GITHUB_ENV"
+          else
+            echo "沒有設定簽章金鑰，改用 debug 金鑰簽（可以安裝，但之後更新可能要先刪掉舊版）"
+          fi
+      - name: 打包 APK
+        working-directory: android
+        env:
+          SPLITBILL_KEYSTORE_PASSWORD: ${{ secrets.SPLITBILL_KEYSTORE_PASSWORD }}
+          SPLITBILL_KEY_ALIAS: ${{ secrets.SPLITBILL_KEY_ALIAS }}
+          SPLITBILL_KEY_PASSWORD: ${{ secrets.SPLITBILL_KEY_PASSWORD }}
+        run: gradle --no-daemon assembleRelease
+      - name: 整理檔名與 SHA-256
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/splitbill-${VERSION_NAME}.apk"
+          cd out && sha256sum *.apk | tee SHA256SUMS.txt
+      - name: 檢查 APK 內容（只應該有 splitbill 程式和 Python 本身）
+        run: |
+          unzip -l out/*.apk | awk '{print $4}' | grep -E '^(assets|lib)/' | sort | head -60
+          unzip -p out/*.apk assets/chaquopy/app.imy > /tmp/app.zip
+          echo "--- App 內的 Python 程式："
+          unzip -l /tmp/app.zip
+      - name: 病毒掃描（ClamAV，Ubuntu 官方套件）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --stdout
+          # 掃 APK 本身與解開後的每個檔案；發現病毒時 clamscan 回傳 1，整個建置會失敗
+          mkdir -p /tmp/apk && unzip -q out/*.apk -d /tmp/apk
+          clamscan -r --infected --scan-archive=yes out/ /tmp/apk /tmp/app.zip | tee out/CLAMAV.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: splitbill-apk
+          path: out/
+      - name: 發布到 Releases
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then TAG="v${VERSION_NAME}"; fi
+          gh release create "$TAG" out/*.apk out/SHA256SUMS.txt out/CLAMAV.txt \
+            --target "$GITHUB_SHA" --title "聚會拆帳 Android ${VERSION_NAME}" \
+            --notes "手機版 APK。安裝前請先比對 SHA256SUMS.txt。"

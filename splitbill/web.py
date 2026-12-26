@@ -19,6 +19,7 @@ from .ledger import Ledger
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 MAX_BODY = 64 * 1024
+MAX_IMPORT_BODY = 8 * 1024 * 1024  # 匯入整本帳本時允許比較大的內容
 MAX_NAME_LEN = 30
 MAX_TEXT_LEN = 100
 
@@ -59,17 +60,20 @@ def _name_list(ledger: Ledger, raw) -> List[str]:
 def api_state(ledger: Ledger, body: dict) -> dict:
     balances = ledger.calc_net_balances()
     try:
-        suggestions = [
-            {"from": a, "to": b, "amount": str(c)} for a, b, c in ledger.suggest_settlement()
-        ]
+        # suggestions：每人只付自己欠的（預設）；suggestions_min：轉帳次數最少
+        suggestions, suggestions_min = (
+            [{"from": a, "to": b, "amount": str(c)} for a, b, c in ledger.suggest_settlement(mode)]
+            for mode in ("direct", "min")
+        )
         suggest_error = ""
     except ValueError as e:
-        suggestions, suggest_error = [], str(e)
+        suggestions, suggestions_min, suggest_error = [], [], str(e)
     return {
         "people": [{"code": ledger.code_of(n), "name": n} for n in ledger.people],
         "groups": {g: list(m) for g, m in ledger.groups.items()},
         "balances": {n: str(v) for n, v in balances.items()},
         "suggestions": suggestions,
+        "suggestions_min": suggestions_min,
         "suggest_error": suggest_error,
         "expenses": [e.to_dict() for e in ledger.expenses],
         "payments": [p.to_dict() for p in ledger.payments],
@@ -98,8 +102,15 @@ def _build_expense(ledger: Ledger, body: dict) -> Tuple[str, Decimal, str, Dict[
 
     method = body.get("method", "equal")
     values = body.get("values") or {}
+    if not isinstance(values, dict):
+        raise ValueError("分攤數值格式錯誤")
+    service = body.get("service_charge") is True
+    # 勾了 10% 服務費：先照原本金額算好每人比例，再把加上服務費的總額按同樣比例分給大家
+    total = splitter.with_service_charge(amount) if service else amount
+    if service:
+        description = f"{description}（含 10% 服務費）"
     if method == "equal":
-        shares = splitter.split_equal(amount, participants)
+        shares = splitter.split_equal(total, participants)
     elif method == "ratio":
         weights = {}
         for n in participants:
@@ -107,7 +118,7 @@ def _build_expense(ledger: Ledger, body: dict) -> Tuple[str, Decimal, str, Dict[
             if w < 0:
                 raise ValueError(f"「{n}」的權重不可為負數")
             weights[n] = w
-        shares = splitter.split_by_ratio(amount, weights)
+        shares = splitter.split_by_ratio(total, weights)
     elif method == "fixed":
         fixed = {}
         for n in participants:
@@ -115,10 +126,12 @@ def _build_expense(ledger: Ledger, body: dict) -> Tuple[str, Decimal, str, Dict[
             if a < 0:
                 raise ValueError(f"「{n}」的分攤金額不可為負數")
             fixed[n] = a
-        shares = splitter.split_by_fixed(amount, fixed)
+        shares = splitter.split_by_fixed(amount, fixed)  # 先確認自訂金額加總等於原本金額
+        if service:
+            shares = splitter.split_by_ratio(total, fixed)
     else:
         raise ValueError("無效的拆帳方式")
-    return payer, amount, description, shares
+    return payer, total, description, shares
 
 
 def api_expense_preview(ledger: Ledger, body: dict) -> dict:
@@ -167,6 +180,46 @@ def api_payment_delete(ledger: Ledger, body: dict) -> dict:
     return {}
 
 
+def api_export(ledger: Ledger, body: dict) -> dict:
+    """整本帳本（跟 data/ledger.json 同格式），給「匯出帳本」備份用。"""
+    data = ledger.to_dict()
+    data["format"] = "splitbill-ledger"
+    return data
+
+
+def validate_import(data) -> Ledger:
+    """檢查匯入的帳本：格式正確、每筆分攤加總等於金額、人名都在名單裡、餘額加總為 0。"""
+    if not isinstance(data, dict):
+        raise ValueError("檔案內容不是帳本格式")
+    try:
+        imported = Ledger.from_dict(data)
+    except (KeyError, TypeError, AttributeError, ArithmeticError, ValueError) as e:
+        raise ValueError(f"檔案內容不是帳本格式（{e}）")
+    people = set(imported.people)
+    for e in imported.expenses:
+        if sum(e.shares.values()) != e.amount:
+            raise ValueError(f"消費 #{e.id} 的分攤加總跟金額不符")
+        if e.payer not in people or any(n not in people for n in e.shares):
+            raise ValueError(f"消費 #{e.id} 有不在朋友名單裡的人")
+        if e.amount <= 0 or any(v < 0 for v in e.shares.values()):
+            raise ValueError(f"消費 #{e.id} 的金額不正確")
+    for p in imported.payments:
+        if p.payer not in people or p.payee not in people or p.amount <= 0:
+            raise ValueError(f"轉帳 #{p.id} 的資料不正確")
+    if sum(imported.calc_net_balances().values()) != 0:
+        raise ValueError("帳本餘額加總不為 0，檔案可能有誤")
+    return imported
+
+
+def api_import(ledger: Ledger, body: dict) -> dict:
+    """用匯入的檔案取代目前整本帳本。舊的那一份會留在 ledger.json.bak。"""
+    imported = validate_import(body.get("ledger"))
+    keep = {"revision": ledger.revision}
+    ledger.__dict__.update({k: v for k, v in imported.__dict__.items() if k != "revision"})
+    ledger.__dict__.update(keep)
+    return {"expenses": len(ledger.expenses), "payments": len(ledger.payments), "people": len(ledger.people)}
+
+
 def api_group_save(ledger: Ledger, body: dict) -> dict:
     name = _text(body.get("name"), "群組名稱", MAX_NAME_LEN, required=True)
     ledger.save_group(name, _name_list(ledger, body.get("members")))
@@ -192,6 +245,8 @@ ROUTES: Dict[str, Tuple[Callable[[Ledger, dict], dict], bool]] = {
     "/api/payment/delete": (api_payment_delete, True),
     "/api/group/save": (api_group_save, True),
     "/api/group/delete": (api_group_delete, True),
+    "/api/export": (api_export, False),
+    "/api/import": (api_import, True),
 }
 
 
@@ -200,6 +255,10 @@ ROUTES: Dict[str, Tuple[Callable[[Ledger, dict], dict], bool]] = {
 
 class LedgerServer(ThreadingHTTPServer):
     daemon_threads = True
+    # Windows 的 SO_REUSEADDR 會讓「第二個」網頁版也能綁同一個埠，兩個程式各拿一份
+    # 記憶體裡的帳本輪流存檔，就會出現新紀錄被舊數值蓋掉。Windows 上關掉它，
+    # 重複開啟時會直接報錯，而不是默默同時跑兩個。
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, address, ledger: Ledger, token: str, save_path: str):
         super().__init__(address, Handler)
@@ -249,14 +308,27 @@ class Handler(BaseHTTPRequestHandler):
         srv = self.server
         try:
             with srv.lock:
-                result = func(srv.ledger, body)
                 if mutates:
-                    storage.save(srv.ledger, srv.save_path)
+                    # 鎖住檔案、讀最新資料、修改、存檔，一次做完。
+                    # 不再拿記憶體裡可能過時的那份去覆蓋檔案。
+                    with storage.transaction(srv.save_path, cached=srv.ledger) as ledger:
+                        result = func(ledger, body)
+                    srv.ledger = ledger
+                else:
+                    if storage.changed_on_disk(srv.ledger, srv.save_path):
+                        srv.ledger = storage.load(srv.save_path)
+                    result = func(srv.ledger, body)
         except ValueError as e:
             self._send_json(400, {"error": str(e)})
             return
+        except storage.StorageError as e:
+            self._send_json(500, {"error": f"帳本檔讀不出來：{e}"})
+            return
         except OSError:
             self._send_json(500, {"error": "存檔失敗，請檢查資料夾權限"})
+            return
+        except (TypeError, AttributeError, KeyError, ArithmeticError):
+            self._send_json(400, {"error": "請求格式錯誤"})
             return
         self._send_json(200, result)
 
@@ -276,7 +348,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(400, {"error": "請求格式錯誤"})
             return
-        if length < 0 or length > MAX_BODY:
+        limit = MAX_IMPORT_BODY if self.path.split("?")[0] == "/api/import" else MAX_BODY
+        if length < 0 or length > limit:
             self._send_json(413, {"error": "請求內容過大"})
             return
         try:
@@ -301,10 +374,29 @@ def lan_ip() -> str:
         s.close()
 
 
-def run(port: int = 8000, save_path: str = storage.DEFAULT_PATH) -> None:
+def make_server(
+    port: int = 8000,
+    save_path: str = storage.DEFAULT_PATH,
+    host: str = "0.0.0.0",
+    token: str = "",
+) -> LedgerServer:
+    """建立伺服器但不啟動（Android 版也用這個，綁 127.0.0.1、只給 App 自己用）。"""
     ledger = storage.load(save_path)
-    token = secrets.token_urlsafe(6)
-    server = LedgerServer(("0.0.0.0", port), ledger, token, save_path)
+    return LedgerServer((host, port), ledger, token or secrets.token_urlsafe(6), save_path)
+
+
+def run(port: int = 8000, save_path: str = storage.DEFAULT_PATH) -> None:
+    try:
+        server = make_server(port, save_path)
+    except storage.StorageError as e:
+        print(f"無法啟動：{e}")
+        print("請把 data 資料夾裡的 ledger.json / ledger.json.bak 備份起來再處理。")
+        return
+    except OSError as e:
+        print(f"無法啟動：{port} 埠已被使用（{e}）。")
+        print("可能已經開著另一個網頁版視窗，請先關掉它，或換一個埠：python main.py web 9000")
+        return
+    token = server.token
     port = server.server_address[1]
 
     print("網頁版已啟動。讓手機連上跟這台電腦「同一個 WiFi」，用瀏覽器開啟：", flush=True)
@@ -316,7 +408,7 @@ def run(port: int = 8000, save_path: str = storage.DEFAULT_PATH) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        with server.lock:
-            storage.save(server.ledger, save_path)
+        # 每次修改都已經即時存檔，這裡不再把記憶體中的帳本寫回去，
+        # 免得關閉時用舊資料蓋掉別的視窗剛存的新資料。
         server.server_close()
-        print("\n已停止並存檔。")
+        print("\n已停止（資料在每次修改時都已存檔）。")

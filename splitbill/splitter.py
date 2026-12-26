@@ -66,3 +66,12 @@ def split_by_fixed(amount: Decimal, fixed: Dict[str, Decimal]) -> Dict[str, Deci
     if total != amount:
         raise ValueError(f"自訂分攤總和 {total} 與消費金額 {amount} 不符")
     return dict(fixed)
+
+
+SERVICE_RATE = Decimal("0.1")  # 餐廳常見的 10% 服務費
+
+
+def with_service_charge(amount: Decimal, rate: Decimal = SERVICE_RATE) -> Decimal:
+    """加上服務費後的總額（四捨五入到整數元），例如 1,234 → 1,357。"""
+    _require_whole(amount)
+    return _quantize(amount * (1 + rate))
