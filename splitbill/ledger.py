@@ -251,8 +251,8 @@ class Ledger:
 
         return balances
 
-    def suggest_settlement(self) -> List[Transfer]:
-        return suggest_transfers(self.calc_net_balances())
+    def suggest_settlement(self, mode: str = "direct") -> List[Transfer]:
+        return suggest_transfers(self.calc_net_balances(), mode)
 
     def pending_payments(self) -> List[Payment]:
         return [p for p in self.payments if not p.confirmed and not p.rejected]

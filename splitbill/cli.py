@@ -136,21 +136,30 @@ def action_add_expense(ledger: Ledger) -> None:
     description = input("消費說明（例如：晚餐、KTV）：").strip()
     print("提示：金額與權重都可以直接輸入算式，例如 42+48+52 或 42*2+48（乘號也可打 x）")
     amount = prompt_decimal("總金額：")
+    service = confirm_yes_no("要加 10% 服務費嗎？(Y/N，預設不加)：")
+    try:
+        total = splitter.with_service_charge(amount) if service else amount
+    except ValueError as e:
+        print(f"錯誤：{e}")
+        return
+    if service:
+        print(f"  → 加上服務費後總共 {total}")
+        description = f"{description or '(未命名消費)'}（含 10% 服務費）"
 
-    print("拆帳方式：1) 平均分攤  2) 依比例分攤  3) 自訂每人金額")
+    print("拆帳方式：1) 平均分攤  2) 依比例分攤  3) 自訂每人金額（填原本的金額，服務費會照比例加上去）")
     method = input("請選擇 [1/2/3]（預設 1）：").strip() or "1"
 
     try:
         if method == "1":
             participants = prompt_people_csv(ledger, "參與分攤的人（代號/全名/群組，逗號分隔）")
-            shares = splitter.split_equal(amount, participants)
+            shares = splitter.split_equal(total, participants)
         elif method == "2":
             participants = prompt_people_csv(ledger, "參與分攤的人（代號/全名/群組，逗號分隔）")
             weights = {}
             for name in participants:
                 w = prompt_decimal(f"「{name}」的權重（例如 1、2，或各項金額相加 42+48）：")
                 weights[name] = w
-            shares = splitter.split_by_ratio(amount, weights)
+            shares = splitter.split_by_ratio(total, weights)
         elif method == "3":
             participants = prompt_people_csv(ledger, "參與分攤的人（代號/全名/群組，逗號分隔）")
             shares = {}
@@ -158,6 +167,8 @@ def action_add_expense(ledger: Ledger) -> None:
                 a = prompt_decimal(f"「{name}」分攤金額：")
                 shares[name] = a
             splitter.split_by_fixed(amount, shares)  # 僅用來驗證總和是否等於總金額
+            if service:
+                shares = splitter.split_by_ratio(total, shares)
         else:
             print("無效的選項")
             return
@@ -168,7 +179,7 @@ def action_add_expense(ledger: Ledger) -> None:
     print("---- 請確認以下內容 ----")
     print(f"付款人：{payer}")
     print(f"說明：{description or '(未命名消費)'}")
-    print(f"總金額：{amount}")
+    print(f"總金額：{total}")
     for name, share in shares.items():
         print(f"  - {name} 應分攤 {share}")
 
@@ -176,7 +187,7 @@ def action_add_expense(ledger: Ledger) -> None:
         print("已取消，未儲存")
         return
 
-    expense = ledger.add_expense_fixed(payer, amount, shares, description)
+    expense = ledger.add_expense_fixed(payer, total, shares, description)
     print(f"已新增消費「{expense.description}」")
     _save(ledger)
 
@@ -206,7 +217,8 @@ def action_show_balances(ledger: Ledger) -> None:
 
 def action_suggest_settlement(ledger: Ledger) -> None:
     try:
-        transfers = ledger.suggest_settlement()
+        transfers = ledger.suggest_settlement("direct")
+        fewest = ledger.suggest_settlement("min")
     except ValueError as e:
         print(f"錯誤：{e}")
         return
@@ -215,9 +227,13 @@ def action_suggest_settlement(ledger: Ledger) -> None:
         print("目前所有人帳目已結清，不需要轉帳！")
         return
 
-    print(f"---- 建議轉帳方案（共 {len(transfers)} 筆，已是最少次數）----")
+    print(f"---- 建議轉帳方案：每人只付自己欠的（共 {len(transfers)} 筆）----")
     for payer, payee, amount in transfers:
         print(f"  {payer} 轉帳 {amount} 給 {payee}")
+    if len(fewest) < len(transfers):
+        print(f"---- 另一種：轉帳次數最少（共 {len(fewest)} 筆，有人要先收再轉）----")
+        for payer, payee, amount in fewest:
+            print(f"  {payer} 轉帳 {amount} 給 {payee}")
     print("提示：完成轉帳後，可使用選單 5 記錄該筆轉帳，再由收款方以選單 6 確認收款。")
 
 

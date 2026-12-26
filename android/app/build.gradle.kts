@@ -8,7 +8,9 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "io.github.qaeswdt.splitbill"
+        // v0.1.1 以前的 App 用的是每次建置都不同的臨時金鑰，新版沒辦法直接覆蓋安裝，
+        // 所以從 v0.2.0 起換一個 App ID：可以跟舊版同時裝著，先把帳本匯入、對過帳再刪舊版。
+        applicationId = "io.github.qaeswdt.splitbill2"
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()

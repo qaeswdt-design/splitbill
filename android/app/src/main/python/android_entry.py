@@ -9,7 +9,7 @@ import threading
 
 from splitbill import storage, web
 
-PREFERRED_PORT = 38765
+PREFERRED_PORT = 38766
 _server = None
 _url = None
 _lock = threading.Lock()

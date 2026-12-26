@@ -86,10 +86,57 @@ def _exact(balances: Dict[str, Decimal]) -> List[Transfer]:
     return best["transfers"] or []
 
 
-def suggest_transfers(balances: Dict[str, Decimal]) -> List[Transfer]:
+def _exact_direct(balances: Dict[str, Decimal]) -> List[Transfer]:
+    """「每人只付自己欠的」的精確解：只有欠錢的人轉給該收錢的人，
+    每筆金額不超過雙方各自的餘額，所以沒有人會先收再轉（不經手別人的錢）。
+    在這個限制下窮舉，找出筆數最少的組合；同樣筆數時，優先讓金額大的人先互相結清。"""
+    names = sorted((n for n, v in balances.items() if v != 0), key=lambda n: -abs(balances[n]))
+    values = [balances[n] for n in names]
+    best = {"count": len(values), "transfers": None}
+
+    def dfs(values: List[Decimal], transfers: List[Transfer]):
+        idx = 0
+        while idx < len(values) and values[idx] == 0:
+            idx += 1
+        if idx == len(values):
+            if best["transfers"] is None or len(transfers) < best["count"]:
+                best["count"] = len(transfers)
+                best["transfers"] = list(transfers)
+            return
+        if best["transfers"] is not None and len(transfers) + 1 >= best["count"]:
+            return
+
+        seen = set()
+        for j in range(idx + 1, len(values)):
+            if values[j] * values[idx] >= 0 or values[j] in seen:
+                continue
+            seen.add(values[j])
+            amt = min(abs(values[idx]), abs(values[j]))
+            debtor, creditor = (idx, j) if values[idx] < 0 else (j, idx)
+            values[debtor] += amt
+            values[creditor] -= amt
+            transfers.append((names[debtor], names[creditor], amt))
+            dfs(values, transfers)
+            transfers.pop()
+            values[debtor] -= amt
+            values[creditor] += amt
+
+    best["count"] = len(values) + 1
+    dfs(values, [])
+    return best["transfers"] or []
+
+
+MODE_DIRECT = "direct"  # 每人只付自己欠的（預設）
+MODE_MIN = "min"  # 轉帳次數最少（可能有人先收再轉）
+
+
+def suggest_transfers(balances: Dict[str, Decimal], mode: str = MODE_DIRECT) -> List[Transfer]:
     """對外的唯一入口（ledger.py 只會呼叫這個函式）。
-    輸入每人淨餘額（正=應收，負=應付），依人數多寡分派給 _exact() 或
-    _greedy() 計算，回傳建議轉帳清單。"""
+    輸入每人淨餘額（正=應收，負=應付），回傳建議轉帳清單。
+
+    mode="direct"（預設）：每人只付自己欠的，欠錢的人直接轉給該收錢的人，沒有人經手別人的錢。
+    mode="min"：只求轉帳筆數最少，可能出現「先收再轉」的情況。
+    """
     active = {n: v for n, v in balances.items() if v != 0}
     if not active:
         return []
@@ -98,6 +145,12 @@ def suggest_transfers(balances: Dict[str, Decimal]) -> List[Transfer]:
     if total != 0:
         raise ValueError(f"餘額加總不為 0（{total}），帳目可能有誤")
 
+    if mode == MODE_MIN:
+        if len(active) <= EXACT_LIMIT:
+            return _exact(active)
+        return _greedy(active)
+    if mode != MODE_DIRECT:
+        raise ValueError("無效的結清方式")
     if len(active) <= EXACT_LIMIT:
-        return _exact(active)
-    return _greedy(active)
+        return _exact_direct(active)
+    return _greedy(active)  # 貪婪法本身就不會有人先收再轉
